@@ -23,9 +23,9 @@ class Skills(private val context: Context) {
         val text = command.trim().trimEnd('.', '!', '?')
         val compact = text.replace(" ", "")
         return when {
-            Regex("유튜브|youtube", RegexOption.IGNORE_CASE).containsMatchIn(text) &&
+            Regex("유튜브|유튜부|유투브|유투부|유트브|유트부|youtube", RegexOption.IGNORE_CASE).containsMatchIn(text) &&
                 Regex("검색|찾아|틀어|보여").containsMatchIn(compact) -> ({ searchYouTube(text) })
-            Regex("네이버|구글|인터넷").containsMatchIn(text) &&
+            Regex("네이버|네이바|내이버|구글|인터넷|naver|google", RegexOption.IGNORE_CASE).containsMatchIn(text) &&
                 Regex("검색|찾아").containsMatchIn(compact) -> ({ searchWeb(text) })
             Regex("검색해줘|검색해|검색$").containsMatchIn(compact) -> ({ searchWeb(text) })
             compact.contains("날씨") -> ({ weather(text, city) })
@@ -42,7 +42,7 @@ class Skills(private val context: Context) {
 
     private fun cleanQuery(raw: String): String {
         return raw
-            .replace(Regex("유튜브(에서|에)?|youtube(에서|에)?|네이버(에서|에)?|구글(에서|에)?|인터넷(에서|에)?", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("(유튜브|유튜부|유투브|유투부|유트브|유트부|youtube|네이버|네이바|내이버|naver|구글|google|인터넷)(에서|에)?", RegexOption.IGNORE_CASE), "")
             .replace(Regex("(좀)?\\s*(검색해\\s*줘|검색해|검색|찾아\\s*줘|찾아|틀어\\s*줘|틀어|보여\\s*줘|보여)$"), "")
             .trim()
     }
@@ -56,7 +56,7 @@ class Skills(private val context: Context) {
     }
 
     private fun searchWeb(text: String): Action {
-        val useNaver = text.contains("네이버")
+        val useNaver = Regex("네이버|네이바|내이버|naver", RegexOption.IGNORE_CASE).containsMatchIn(text)
         val query = cleanQuery(text)
         if (query.isEmpty()) return Action("뭘 검색할지 말해 줘.")
         val encoded = URLEncoder.encode(query, "UTF-8")
