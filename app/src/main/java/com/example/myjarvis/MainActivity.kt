@@ -17,13 +17,16 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
 
     private enum class Mode(val color: String, val speed: Float) {
-        IDLE("#3B82F6", 0.5f), STANDBY("#0EA5E9", 0.9f), LISTENING("#10B981", 2.5f),
-        THINKING("#A855F7", 4.5f), SPEAKING("#22D3EE", 3f)
+        IDLE("#3B82F6", 0.5f), STANDBY("#3B82F6", 0.9f), LISTENING("#2DD4BF", 2.5f),
+        THINKING("#FACC15", 4.5f), SPEAKING("#38BDF8", 3f)
     }
 
     private val prefs by lazy { getSharedPreferences("myjarvis_prefs", MODE_PRIVATE) }
@@ -41,7 +44,19 @@ class MainActivity : AppCompatActivity() {
     private val apiKey get() = prefs.getString("gemini_api_key", "").orEmpty()
     private val bgEnabled get() = prefs.getBoolean("bg_enabled", false)
     private val wakeLabel get() = prefs.getString("wake_words", "자비스").orEmpty().split(",").map { it.trim() }.firstOrNull { it.isNotBlank() } ?: "자비스"
-    private fun wakeWords(): List<String> = prefs.getString("wake_words", "자비스, 저비스, 자비야, jarvis").orEmpty().split(",").map { it.trim() }.filter { it.isNotBlank() }.ifEmpty { listOf("자비스") }
+    private var convoUntilMs = 0L
+    private val ghostPhrases = setOf("감사합니다", "시청해 주셔서 감사합니다", "시청해주셔서 감사합니다", "구독과 좋아요", "고맙습니다")
+    private fun wakeWords(): List<String> = prefs.getString("wake_words", "자비스, 재비스, 저비스, 차비스, 자비야, jarvis").orEmpty().split(",").map { it.trim() }.filter { it.isNotBlank() }.ifEmpty { listOf("자비스") }
+    private fun matchLeadingWake(raw: String): Pair<String, String>? {
+        val cleaned = raw.trim().trimStart(',', '.', '!', '?', ' ')
+        if (cleaned.isEmpty() || cleaned in ghostPhrases) return null
+        val wake = wakeWords().firstOrNull { w ->
+            cleaned.startsWith(w, ignoreCase = true)
+        } ?: return null
+        val rest = cleaned.substring(wake.length).trim(' ', ',', '.', '!', '?')
+        return wake to rest
+    }
+    private fun nowStamp(): String = SimpleDateFormat("yyyy-MM-dd (E) HH:mm", Locale.KOREAN).format(Date())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -136,13 +151,12 @@ class MainActivity : AppCompatActivity() {
         }
         show(Mode.STANDBY, "'$wakeLabel'라고 불러 줘")
         voice.listen(silent = bgEnabled && !inForeground, heard = { text ->
-            val wake = wakeWords()
-                .firstOrNull { text.contains(it, ignoreCase = true) }
-            if (wake == null) {
+            val matched = matchLeadingWake(text)
+            if (matched == null) {
                 voice.later(400) { standby() }
             } else {
-                val command = text.substring(text.indexOf(wake, ignoreCase = true) + wake.length)
-                    .trim(' ', ',', '.', '!')
+                convoUntilMs = System.currentTimeMillis() + 30_000L
+                val command = matched.second
                 if (command.isEmpty()) say("응, 말해 줘.", true) else handle(command)
             }
         }, failed = { error ->
@@ -155,15 +169,39 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun listen() {
+        if (convoUntilMs > 0L && System.currentTimeMillis() > convoUntilMs) {
+            convoUntilMs = 0L
+            return idle()
+        }
         show(Mode.LISTENING, "듣는 중...")
-        voice.listen(heard = { handle(it) }, failed = { idle() })
+        voice.listen(heard = {
+            convoUntilMs = System.currentTimeMillis() + 30_000L
+            handle(it)
+        }, failed = {
+            convoUntilMs = 0L
+            idle()
+        })
     }
 
     private fun handle(command: String) {
-        val compact = command.replace(" ", "").trimEnd('.', '!')
+        val trimmed = command.trim()
+        val compact = trimmed.replace(" ", "").trimEnd('.', '!', '?')
+        val sensitive = listOf("비밀번호", "비번", "카드번호", "주민번호", "주민등록번호", "인증번호", "계좌번호", "cvc", "비밀코드")
         when {
-            compact.isEmpty() -> idle()
-            compact in setOf("종료", "종료해", "대기", "대기해") -> say("알겠어, 쉬고 있을게.", false)
+            compact.isEmpty() || trimmed in ghostPhrases -> idle()
+            sensitive.any { compact.contains(it, ignoreCase = true) } ->
+                say("비밀번호나 카드번호, 인증번호 같은 민감한 정보는 보안상 내가 다루지 않아.", false)
+            compact in setOf("대기", "대기해", "자비스대기", "자비스대기해", "멈춰", "조용히") -> {
+                convoUntilMs = 0L
+                say("알겠어, 대기하고 있을게.", false)
+            }
+            compact in setOf("종료", "종료해", "자비스종료", "자비스종료해", "자비스꺼줘") -> {
+                convoUntilMs = 0L
+                voice.speak("알겠어, 다음에 또 불러 줘.") {
+                    moveTaskToBack(true)
+                    idle()
+                }
+            }
             else -> {
                 val job = skills.match(command, prefs.getString("city", "천안").orEmpty())
                 if (job == null) ask(command) else run(command, job)
@@ -210,9 +248,11 @@ class MainActivity : AppCompatActivity() {
             else -> "아이언맨의 자비스처럼 침착하고 지적이면서 위트 있게"
         }
         val system = "너는 한국어 AI 음성 비서 자비스야. $tone 말해. " +
-            "절대 교과서나 안내문처럼 딱딱하게 말하지 말고, 실제 사람과 대화하듯 호흡이 자연스럽게 1~3문장으로 짧게 이어 가. " +
-            "상대의 말에 먼저 가볍게 반응하고, 필요하면 자연스럽게 되물어도 좋아. 별표(*), 마크다운, 번호 목록은 절대 쓰지 마."
-        val messages = history + ("user" to text)
+            "실제 사람과 대화하듯 1~2문장, 많아도 3문장으로 짧게 답해. " +
+            "소리로 읽을 글이니까 별표, 샵, 번호 목록, 이모지, 괄호, 인터넷 주소는 절대 쓰지 마. " +
+            "뉴스나 주가처럼 실시간 확인이 필요한 걸 모르겠으면 지어내지 말고 모른다고 솔직하게 말해."
+        val stampedText = "[현재 시각: ${nowStamp()}] $text"
+        val messages = history + ("user" to stampedText)
 
         Thread {
             val result = Gemini.ask(key, system, messages)
