@@ -28,6 +28,7 @@ class Skills(private val context: Context) {
             Regex("네이버|네이바|내이버|구글|인터넷|naver|google", RegexOption.IGNORE_CASE).containsMatchIn(text) &&
                 Regex("검색|찾아").containsMatchIn(compact) -> ({ searchWeb(text) })
             Regex("검색해줘|검색해|검색$").containsMatchIn(compact) -> ({ searchWeb(text) })
+            Regex("환율|달러|엔화|유로|위안").containsMatchIn(compact) -> ({ exchangeRate(compact) })
             compact.contains("날씨") -> ({ weather(text, city) })
             compact.contains("깨워") || (compact.contains("알람") &&
                 Regex("맞춰|설정|해줘|켜").containsMatchIn(compact)) -> ({ alarm(text) })
@@ -68,6 +69,30 @@ class Skills(private val context: Context) {
         val site = if (useNaver) "네이버" else "구글"
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
         return Action("${site}에서 $query 검색할게.", intent)
+    }
+
+
+    // ---------- 실시간 환율 (무료 Open ER API) ----------
+
+    private fun exchangeRate(compact: String): Action {
+        return runCatching {
+            val conn = URL("https://open.er-api.com/v6/latest/USD").openConnection() as HttpURLConnection
+            conn.connectTimeout = 10000
+            conn.readTimeout = 10000
+            val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+            val rates = json.getJSONObject("rates")
+            val krw = rates.getDouble("KRW")
+            val jpy100 = (krw / rates.getDouble("JPY")) * 100.0
+            val eur = krw / rates.getDouble("EUR")
+            val cny = krw / rates.getDouble("CNY")
+            when {
+                compact.contains("엔") -> Action("지금 100엔에 약 ${jpy100.roundToInt()}원이야.")
+                compact.contains("유로") -> Action("지금 1유로에 약 ${eur.roundToInt()}원이야.")
+                compact.contains("위안") -> Action("지금 1위안에 약 ${cny.roundToInt()}원이야.")
+                compact.contains("달러") -> Action("지금 1달러에 약 ${krw.roundToInt()}원이야.")
+                else -> Action("지금 1달러에 약 ${krw.roundToInt()}원, 100엔에 약 ${jpy100.roundToInt()}원, 1유로에 약 ${eur.roundToInt()}원이야.")
+            }
+        }.getOrElse { Action("환율 정보를 가져오지 못했어.") }
     }
 
     // ---------- 날씨 (Open-Meteo) ----------
