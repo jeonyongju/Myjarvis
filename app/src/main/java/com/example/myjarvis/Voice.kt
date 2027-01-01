@@ -100,13 +100,18 @@ class Voice(private val context: Context) {
         val apiKey = prefs.getString("gemini_api_key", "").orEmpty()
         val aiVoice = prefs.getString("ai_voice_name", "Kore").orEmpty().ifBlank { "Kore" }
 
-        if (useAi && apiKey.isNotBlank()) {
-            GeminiTts.speak(
+        if (useAi) {
+            val edgeVoice = when (aiVoice) {
+                "Charon", "Orus", "ko-KR-InJoonNeural" -> "ko-KR-InJoonNeural"
+                "ko-KR-HyunsuMultilingualNeural" -> "ko-KR-HyunsuMultilingualNeural"
+                else -> "ko-KR-SunHiNeural"
+            }
+            EdgeTts.speak(
                 context = context,
-                apiKey = apiKey,
                 text = text,
-                voiceName = aiVoice,
-                stylePrompt = aiStylePrompt(),
+                voice = edgeVoice,
+                rateFactor = prefs.getFloat("tts_rate", 0.96f),
+                pitchFactor = prefs.getFloat("tts_pitch", 0.95f),
                 onDone = { done() },
                 onFail = { speakLocal(text, done) }
             )
@@ -164,6 +169,7 @@ class Voice(private val context: Context) {
         onSpoken = null
         recognizer?.destroy()
         recognizer = null
+        EdgeTts.stop()
         GeminiTts.stop()
         tts.stop()
     }
