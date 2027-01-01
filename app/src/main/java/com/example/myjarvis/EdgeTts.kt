@@ -141,7 +141,7 @@ object EdgeTts {
 
     private fun xmlEscape(s: String): String =
         s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-            .replace(""", "&quot;").replace("'", "&apos;")
+            .replace("\"", "&quot;").replace("'", "&apos;")
 
     private fun rfcDate(): String {
         val sdf = SimpleDateFormat("EEE MMM dd yyyy HH:mm:ss 'GMT+0000 (Coordinated Universal Time)'", Locale.US)
