@@ -43,6 +43,7 @@ class MainActivity : AppCompatActivity() {
 
     private val apiKey get() = prefs.getString("gemini_api_key", "").orEmpty()
     private val bgEnabled get() = prefs.getBoolean("bg_enabled", false)
+    private val assistantName get() = prefs.getString("assistant_name", "자비스").orEmpty().trim().ifEmpty { "자비스" }
     private val wakeLabel get() = prefs.getString("wake_words", "자비스").orEmpty().split(",").map { it.trim() }.firstOrNull { it.isNotBlank() } ?: "자비스"
     private var convoUntilMs = 0L
     private val ghostPhrases = setOf("감사합니다", "시청해 주셔서 감사합니다", "시청해주셔서 감사합니다", "구독과 좋아요", "고맙습니다")
@@ -191,11 +192,11 @@ class MainActivity : AppCompatActivity() {
             compact.isEmpty() || trimmed in ghostPhrases -> idle()
             sensitive.any { compact.contains(it, ignoreCase = true) } ->
                 say("비밀번호나 카드번호, 인증번호 같은 민감한 정보는 보안상 내가 다루지 않아.", false)
-            compact in setOf("대기", "대기해", "자비스대기", "자비스대기해", "멈춰", "조용히") -> {
+            compact in setOf("대기", "대기해", "자비스대기", "자비스대기해", "${assistantName}대기", "${assistantName}대기해", "멈춰", "조용히") -> {
                 convoUntilMs = 0L
                 say("알겠어, 대기하고 있을게.", false)
             }
-            compact in setOf("종료", "종료해", "자비스종료", "자비스종료해", "자비스꺼줘") -> {
+            compact in setOf("종료", "종료해", "자비스종료", "자비스종료해", "자비스꺼줘", "${assistantName}종료", "${assistantName}종료해", "${assistantName}꺼줘") -> {
                 convoUntilMs = 0L
                 voice.speak("알겠어, 다음에 또 불러 줘.") {
                     moveTaskToBack(true)
@@ -247,7 +248,7 @@ class MainActivity : AppCompatActivity() {
             2 -> "예의 바르면서도 딱딱하지 않은 따뜻한 존댓말 비서처럼"
             else -> "아이언맨의 자비스처럼 침착하고 지적이면서 위트 있게"
         }
-        val system = "너는 한국어 AI 음성 비서 자비스야. $tone 말해. " +
+        val system = "너는 한국어 AI 음성 비서 ${assistantName}야. $tone 말해. " +
             "실제 사람과 대화하듯 1~2문장, 많아도 3문장으로 짧게 답해. " +
             "소리로 읽을 글이니까 별표, 샵, 번호 목록, 이모지, 괄호, 인터넷 주소는 절대 쓰지 마. " +
             "뉴스나 주가처럼 실시간 확인이 필요한 걸 모르겠으면 지어내지 말고 모른다고 솔직하게 말해."
@@ -389,6 +390,13 @@ class MainActivity : AppCompatActivity() {
         box.addView(cityInput)
 
         title("호출어 (쉼표로 여러 개 입력 가능)")
+        title("비서 이름 (예: 자비스, 알파, 주디)")
+        val nameInput = EditText(this).apply {
+            setSingleLine(true)
+            setText(assistantName)
+        }
+        box.addView(nameInput)
+
         val wakeInput = EditText(this).apply {
             hint = "예: 자비스, 자기, 비서야"
             setSingleLine()
@@ -504,13 +512,14 @@ class MainActivity : AppCompatActivity() {
         })
 
         AlertDialog.Builder(this)
-            .setTitle("자비스 설정 · 목소리")
+            .setTitle("$assistantName 설정 · 목소리")
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("저장") { _, _ ->
                 val chosenName = if (spinner.selectedItemPosition <= 0) "" else voiceNames[spinner.selectedItemPosition]
                 prefs.edit()
                     .putString("gemini_api_key", input.text.toString().trim())
                     .putString("city", cityInput.text.toString().trim().ifEmpty { "천안" })
+                    .putString("assistant_name", nameInput.text.toString().trim().ifEmpty { "자비스" })
                     .putString("wake_words", wakeInput.text.toString().trim().ifEmpty { "자비스" })
                     .putInt("reply_style", (styles.checkedRadioButtonId - 10).coerceIn(0, 3))
                     .putFloat("tts_rate", 0.75f + rateBar.progress / 100f)
