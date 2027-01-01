@@ -43,7 +43,7 @@ class Skills(private val context: Context) {
     private fun cleanQuery(raw: String): String {
         return raw
             .replace(Regex("유튜브(에서|에)?|youtube(에서|에)?|네이버(에서|에)?|구글(에서|에)?|인터넷(에서|에)?", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("(좀)?\s*(검색해\s*줘|검색해|검색|찾아\s*줘|찾아|틀어\s*줘|틀어|보여\s*줘|보여)$"), "")
+            .replace(Regex("(좀)?\\s*(검색해\\s*줘|검색해|검색|찾아\\s*줘|찾아|틀어\\s*줘|틀어|보여\\s*줘|보여)$"), "")
             .trim()
     }
 
@@ -67,7 +67,7 @@ class Skills(private val context: Context) {
         }
         val site = if (useNaver) "네이버" else "구글"
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-        return Action("$site에서 $query 검색할게.", intent)
+        return Action("${site}에서 $query 검색할게.", intent)
     }
 
     // ---------- 날씨 (Open-Meteo) ----------
