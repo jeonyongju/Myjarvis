@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.speech.SpeechRecognizer
 import android.text.InputType
@@ -63,6 +64,16 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            )
+        }
         voice = Voice(this)
         buildUi()
         JarvisService.onStopRequested = {
@@ -145,6 +156,20 @@ class MainActivity : AppCompatActivity() {
         else show(Mode.IDLE, "원을 눌러 말해 줘")
     }
 
+    private fun wakeScreen() {
+        runCatching {
+            val pm = getSystemService(PowerManager::class.java) ?: return
+            if (!pm.isInteractive) {
+                @Suppress("DEPRECATION")
+                val wl = pm.newWakeLock(
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                    "myjarvis:wakeup"
+                )
+                wl.acquire(4000L)
+            }
+        }
+    }
+
     private fun standby() {
         if (!inForeground && voice.isMediaPlaying()) {
             voice.unmute()
@@ -157,6 +182,7 @@ class MainActivity : AppCompatActivity() {
             if (matched == null) {
                 voice.later(400) { standby() }
             } else {
+                wakeScreen()
                 convoUntilMs = System.currentTimeMillis() + 30_000L
                 val command = matched.second
                 if (command.isEmpty()) say("응, 말해 줘.", true) else handle(command)
