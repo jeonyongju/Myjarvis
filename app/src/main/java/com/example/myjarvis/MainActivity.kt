@@ -14,6 +14,7 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.WindowManager
 import android.widget.*
+import org.json.JSONObject
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationManagerCompat
@@ -230,11 +231,90 @@ class MainActivity : AppCompatActivity() {
                     idle()
                 }
             }
+            compact in setOf("뒤로", "뒤로가", "뒤로가기") -> {
+                val acc = JarvisAccessibilityService.instance
+                if (acc == null) say("화면 제어를 쓰려면 접근성 설정에서 MyJarvis 화면 제어를 켜 줘.", false)
+                else { acc.goBack(); say("뒤로 갔어.", false) }
+            }
+            compact in setOf("홈", "홈으로", "홈화면") -> {
+                val acc = JarvisAccessibilityService.instance
+                if (acc == null) say("화면 제어를 쓰려면 접근성 설정에서 MyJarvis 화면 제어를 켜 줘.", false)
+                else { acc.goHome(); say("홈으로 왔어.", false) }
+            }
+            Regex("아래로내려|밑으로내려|스크롤내려|아래로스크롤").containsMatchIn(compact) -> {
+                val acc = JarvisAccessibilityService.instance
+                if (acc == null) say("접근성 설정에서 MyJarvis 화면 제어를 먼저 켜 줘.", false)
+                else { acc.scroll(true); say("내렸어.", true) }
+            }
+            Regex("위로올려|스크롤올려|위로스크롤").containsMatchIn(compact) -> {
+                val acc = JarvisAccessibilityService.instance
+                if (acc == null) say("접근성 설정에서 MyJarvis 화면 제어를 먼저 켜 줘.", false)
+                else { acc.scroll(false); say("올렸어.", true) }
+            }
+            Regex("(눌러줘|눌러|클릭해줘|클릭해|탭해줘|탭해)$").containsMatchIn(compact) -> {
+                val acc = JarvisAccessibilityService.instance
+                val target = trimmed.replace(Regex("(좀)?\\s*(버튼|글자)?\\s*(눌러\\s*줘|눌러|클릭해\\s*줘|클릭해|탭해\\s*줘|탭해)$"), "").trim()
+                when {
+                    acc == null -> say("접근성 설정에서 MyJarvis 화면 제어를 먼저 켜 줘.", false)
+                    target.isEmpty() -> say("어떤 버튼을 누를지 말해 줘.", true)
+                    JarvisAccessibilityService.isSensitiveLabel(target) ->
+                        say("결제나 전송, 삭제 같은 민감한 버튼은 보안상 내가 누르지 않아.", false)
+                    acc.clickByText(target) -> say("${target} 눌렀어.", true)
+                    else -> say("화면에서 ${target} 버튼을 못 찾았어.", true)
+                }
+            }
+            Regex("화면보고|화면에서").containsMatchIn(compact) -> runScreenAgent(trimmed)
             else -> {
                 val job = skills.match(command, prefs.getString("city", "천안").orEmpty())
                 if (job == null) ask(command) else run(command, job)
             }
         }
+    }
+
+    private fun runScreenAgent(goal: String) {
+        val acc = JarvisAccessibilityService.instance
+        if (acc == null) {
+            say("화면 보고 조작하려면 설정에서 접근성 'MyJarvis 화면 제어'를 먼저 켜 줘.", false)
+            return
+        }
+        voice.stop()
+        show(Mode.THINKING, "화면 보는 중...")
+        subtitle.text = "화면 작업: $goal"
+        val id = ++requestId
+        val key = apiKey
+        Thread {
+            var finalMsg = "작업을 마쳤어."
+            for (step in 1..4) {
+                if (id != requestId) return@Thread
+                val (pkg, tree) = acc.readScreen()
+                val prompt = "목표: $goal\n현재 앱: $pkg\n단계: $step/4\n화면 요소:\n$tree\n" +
+                    "반드시 JSON 한 줄로만 답해. 가능한 action: click(id), scroll_down, scroll_up, back, home, done(msg). " +
+                    "결제·송금·전송·삭제·비밀번호는 절대 누르지 말고 done으로 거절해."
+                val res = Gemini.ask(key, "너는 안드로이드 화면 제어 에이전트야. JSON 한 줄만 출력해.", listOf("user" to prompt))
+                val raw = res.getOrNull()?.trim().orEmpty()
+                val jsonText = Regex("\\{.*\\}", RegexOption.DOT_MATCHES_ALL).find(raw)?.value ?: break
+                val obj = runCatching { JSONObject(jsonText) }.getOrNull() ?: break
+                when (obj.optString("action")) {
+                    "click" -> {
+                        val nid = obj.optInt("id", -1)
+                        if (!acc.clickById(nid)) {
+                            finalMsg = "보안상 막혔거나 해당 버튼을 누르지 못했어."
+                            break
+                        }
+                        Thread.sleep(1000L)
+                    }
+                    "scroll_down" -> { acc.scroll(true); Thread.sleep(900L) }
+                    "scroll_up" -> { acc.scroll(false); Thread.sleep(900L) }
+                    "back" -> { acc.goBack(); Thread.sleep(800L) }
+                    "home" -> { acc.goHome(); finalMsg = "홈으로 왔어."; break }
+                    "done" -> { finalMsg = obj.optString("msg", "완료했어."); break }
+                    else -> break
+                }
+            }
+            runOnUiThread {
+                if (id == requestId) say(finalMsg, true)
+            }
+        }.start()
     }
 
     private fun run(text: String, job: () -> Action) {
@@ -417,6 +497,14 @@ class MainActivity : AppCompatActivity() {
         box.addView(cityInput)
 
         title("호출어 (쉼표로 여러 개 입력 가능)")
+        box.addView(Button(this).apply {
+            val on = JarvisAccessibilityService.isEnabled
+            text = if (on) "화면 제어 (스카이다이브): 켜짐 ✅" else "화면 제어 (스카이다이브) 켜기 → 접근성 설정"
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+        })
+
         title("비서 이름 (예: 자비스, 알파, 주디)")
         val nameInput = EditText(this).apply {
             setSingleLine(true)
