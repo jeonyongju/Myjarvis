@@ -2,9 +2,13 @@ package com.example.myjarvis
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.location.Geocoder
+import androidx.core.content.ContextCompat
+import android.Manifest
 import android.net.Uri
 import android.provider.AlarmClock
+import android.provider.ContactsContract
 import org.json.JSONArray
 import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
@@ -41,6 +45,7 @@ class Skills(private val context: Context) {
             Regex("환율|달러|엔화|유로|위안").containsMatchIn(compact) -> ({ exchangeRate(compact) })
             Regex("미세먼지|초미세먼지|공기질").containsMatchIn(compact) -> ({ airQuality(text, city) })
             Regex("위키|백과").containsMatchIn(compact) -> ({ wiki(text) })
+            Regex("전화|통화|걸어줘|걸어").containsMatchIn(compact) && !compact.contains("문자") -> ({ dial(text) })
             compact.contains("날씨") -> ({ weather(text, city) })
             Regex("몇시|지금시간|현재시간|오늘날짜|무슨요일|며칠").containsMatchIn(compact) -> ({ nowTime(compact) })
             compact.contains("타이머") -> ({ timer(text) })
@@ -247,6 +252,60 @@ class Skills(private val context: Context) {
             val fmt = SimpleDateFormat("a h시 m분", Locale.KOREAN)
             Action("지금 ${fmt.format(now)}이야.")
         }
+    }
+
+
+    // ---------- 전화 걸기 (ACTION_DIAL · 안전하게 번호 입력 후 확인) ----------
+
+    private fun dial(text: String): Action {
+        // 1) 숫자 전화번호가 직접 들어 있는 경우
+        val digitsOnly = Regex("[0-9\- ]{7,}").find(text)?.value?.replace(Regex("[^0-9]"), "")
+        if (digitsOnly != null && digitsOnly.length in 7..12) {
+            val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$digitsOnly"))
+            return Action("${digitsOnly}로 통화 화면 열게.", intent)
+        }
+
+        // 2) 연락처 이름으로 찾기
+        val hasPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+        if (!hasPerm) {
+            return Action("연락처 권한이 필요해. 앱 정보에서 연락처 권한을 허용해 줘.")
+        }
+
+        val name = text
+            .replace(Regex("(한테|에게|께|로|으로)?\s*(전화|통화)\s*(좀)?\s*(걸어\s*줘|걸어|연결해\s*줘|연결해|해\s*줘|해|줘)?"), "")
+            .replace(Regex("(좀)?\s*(걸어\s*줘|걸어)$"), "")
+            .trim()
+        if (name.isEmpty()) return Action("누구한테 전화할지 말해 줘.")
+
+        return runCatching {
+            val target = name.replace(" ", "").lowercase()
+            val matches = mutableListOf<Pair<String, String>>()
+            context.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                    ContactsContract.CommonDataKinds.Phone.NUMBER
+                ),
+                null, null, null
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val disp = cursor.getString(0)?.trim().orEmpty()
+                    val num = cursor.getString(1)?.replace(Regex("[^0-9+]"), "").orEmpty()
+                    if (disp.isNotEmpty() && num.isNotEmpty()) {
+                        val cleanDisp = disp.replace(" ", "").lowercase()
+                        if (cleanDisp == target || cleanDisp.contains(target)) {
+                            matches.add(disp to num)
+                        }
+                    }
+                }
+            }
+            val found = matches.firstOrNull { it.first.replace(" ", "").lowercase() == target }
+                ?: matches.firstOrNull()
+                ?: return Action("연락처에서 ${name} 번호를 못 찾았어.")
+
+            val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${found.second}"))
+            Action("${found.first} 통화 화면 열게.", intent)
+        }.getOrElse { Action("연락처를 읽지 못했어.") }
     }
 
     // ---------- 날씨 (Open-Meteo) ----------
