@@ -3,10 +3,12 @@ package com.example.myjarvis
 import android.content.Context
 import android.content.Intent
 import android.location.Geocoder
+import android.net.Uri
 import android.provider.AlarmClock
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.util.Calendar
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -21,6 +23,11 @@ class Skills(private val context: Context) {
         val text = command.trim().trimEnd('.', '!', '?')
         val compact = text.replace(" ", "")
         return when {
+            Regex("유튜브|youtube", RegexOption.IGNORE_CASE).containsMatchIn(text) &&
+                Regex("검색|찾아|틀어|보여").containsMatchIn(compact) -> ({ searchYouTube(text) })
+            Regex("네이버|구글|인터넷").containsMatchIn(text) &&
+                Regex("검색|찾아").containsMatchIn(compact) -> ({ searchWeb(text) })
+            Regex("검색해줘|검색해|검색$").containsMatchIn(compact) -> ({ searchWeb(text) })
             compact.contains("날씨") -> ({ weather(text, city) })
             compact.contains("깨워") || (compact.contains("알람") &&
                 Regex("맞춰|설정|해줘|켜").containsMatchIn(compact)) -> ({ alarm(text) })
@@ -28,6 +35,39 @@ class Skills(private val context: Context) {
                 ({ openApp(compact) })
             else -> null
         }
+    }
+
+
+    // ---------- 유튜브 / 인터넷 검색 ----------
+
+    private fun cleanQuery(raw: String): String {
+        return raw
+            .replace(Regex("유튜브(에서|에)?|youtube(에서|에)?|네이버(에서|에)?|구글(에서|에)?|인터넷(에서|에)?", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("(좀)?\s*(검색해\s*줘|검색해|검색|찾아\s*줘|찾아|틀어\s*줘|틀어|보여\s*줘|보여)$"), "")
+            .trim()
+    }
+
+    private fun searchYouTube(text: String): Action {
+        val query = cleanQuery(text)
+        if (query.isEmpty()) return Action("유튜브에서 뭘 검색할지 말해 줘.")
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded"))
+        return Action("유튜브에서 $query 검색할게.", intent)
+    }
+
+    private fun searchWeb(text: String): Action {
+        val useNaver = text.contains("네이버")
+        val query = cleanQuery(text)
+        if (query.isEmpty()) return Action("뭘 검색할지 말해 줘.")
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val url = if (useNaver) {
+            "https://search.naver.com/search.naver?query=$encoded"
+        } else {
+            "https://www.google.com/search?q=$encoded"
+        }
+        val site = if (useNaver) "네이버" else "구글"
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        return Action("$site에서 $query 검색할게.", intent)
     }
 
     // ---------- 날씨 (Open-Meteo) ----------
