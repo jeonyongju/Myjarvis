@@ -12,7 +12,9 @@ object Gemini {
     fun ask(key: String, system: String, messages: List<Pair<String, String>>): Result<String> {
         var result: Result<String> = Result.failure(Exception("모델 없음"))
         for (model in MODELS) {
-            result = runCatching { call(model, key, system, messages) }
+            result = runCatching { call(model, key, system, messages, useSearch = true) }
+            if (result.isSuccess) break
+            result = runCatching { call(model, key, system, messages, useSearch = false) }
             if (result.isSuccess) break
         }
         return result
@@ -21,7 +23,8 @@ object Gemini {
     private fun parts(text: String) = JSONArray().put(JSONObject().put("text", text))
 
     private fun call(
-        model: String, key: String, system: String, messages: List<Pair<String, String>>
+        model: String, key: String, system: String, messages: List<Pair<String, String>>,
+        useSearch: Boolean = false
     ): String {
         val contents = JSONArray()
         messages.forEach { (role, text) ->
@@ -30,6 +33,9 @@ object Gemini {
         val body = JSONObject()
             .put("system_instruction", JSONObject().put("parts", parts(system)))
             .put("contents", contents)
+        if (useSearch) {
+            body.put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+        }
 
         val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
         val conn = url.openConnection() as HttpURLConnection
