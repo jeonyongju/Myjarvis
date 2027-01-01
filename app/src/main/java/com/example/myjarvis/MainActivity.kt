@@ -624,7 +624,7 @@ class MainActivity : AppCompatActivity() {
             if (on) {
                 if (!Settings.canDrawOverlays(this)) {
                     Toast.makeText(this, "'다른 앱 위에 표시' 권한을 켜 줘.", Toast.LENGTH_LONG).show()
-                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:$packageName")))
                 } else {
                     startService(Intent(this, FloatingButtonService::class.java))
                 }
