@@ -63,6 +63,7 @@ object GeminiLive {
         systemPrompt: String,
         voiceName: String,
         userText: String,
+        imageJpeg: ByteArray? = null,
         onTranscript: (String) -> Unit,
         onDone: (String) -> Unit,
         onFail: (String) -> Unit
@@ -192,13 +193,25 @@ object GeminiLive {
                     val obj = JSONObject(text)
 
                     if (obj.has("setupComplete") && setupSent.compareAndSet(false, true)) {
+                        val parts = JSONArray()
+                        if (imageJpeg != null && imageJpeg.isNotEmpty()) {
+                            val b64 = Base64.encodeToString(imageJpeg, Base64.NO_WRAP)
+                            parts.put(
+                                JSONObject().put(
+                                    "inlineData", JSONObject()
+                                        .put("mimeType", "image/jpeg")
+                                        .put("data", b64)
+                                )
+                            )
+                        }
+                        parts.put(JSONObject().put("text", userText))
                         val content = JSONObject().put(
                             "clientContent", JSONObject()
                                 .put(
                                     "turns", JSONArray().put(
                                         JSONObject()
                                             .put("role", "user")
-                                            .put("parts", JSONArray().put(JSONObject().put("text", userText)))
+                                            .put("parts", parts)
                                     )
                                 )
                                 .put("turnComplete", true)
