@@ -5,6 +5,7 @@ import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
+import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -12,7 +13,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 object GeminiTts {
-    private val MODELS = listOf("gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts")
+    // 고품질 플래그십 TTS 우선, 실패 시 빠른 Flash-Lite TTS로 자동 전환
+    private val MODELS = listOf("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts")
     private val mainHandler = Handler(Looper.getMainLooper())
     private var player: MediaPlayer? = null
 
@@ -24,7 +26,7 @@ object GeminiTts {
         player = null
     }
 
-    /** 백그라운드에서 WAV 생성 후 메인 스레드에서 재생. 실패 시 onFail() 호출(로컬 TTS fallback용) */
+    /** 백그라운드에서 WAV 생성 후 메인 스레드에서 재생. 실패 시 원인 Toast 표시 후 onFail() 호출 */
     fun speak(
         context: Context,
         apiKey: String,
@@ -39,11 +41,23 @@ object GeminiTts {
             return
         }
         Thread {
-            val wavBytes = MODELS.firstNotNullOfOrNull { model ->
-                runCatching { fetchWav(model, apiKey, text, voiceName, stylePrompt) }.getOrNull()
+            var lastErr = "오류"
+            var wavBytes: ByteArray? = null
+            for (model in MODELS) {
+                val res = runCatching { fetchWav(model, apiKey, text, voiceName, stylePrompt) }
+                if (res.isSuccess) {
+                    wavBytes = res.getOrNull()
+                    break
+                } else {
+                    lastErr = res.exceptionOrNull()?.message?.take(40).orEmpty().ifBlank { "$model 실패" }
+                }
             }
             if (wavBytes == null || wavBytes.isEmpty()) {
-                mainHandler.post(onFail)
+                val errMsg = lastErr
+                mainHandler.post {
+                    Toast.makeText(context, "AI 음성 실패($errMsg) → 기본 음성", Toast.LENGTH_SHORT).show()
+                    onFail()
+                }
                 return@Thread
             }
             val file = File(context.cacheDir, "jarvis_tts.wav")
@@ -97,6 +111,7 @@ object GeminiTts {
             .put("generationConfig", JSONObject()
                 .put("responseModalities", JSONArray().put("AUDIO"))
                 .put("speechConfig", JSONObject()
+                    .put("languageCode", "ko-KR")
                     .put("voiceConfig", JSONObject().put("voice", voiceName))
                 )
             )
@@ -111,7 +126,8 @@ object GeminiTts {
             conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             conn.setRequestProperty("x-goog-api-key", apiKey)
             conn.outputStream.use { it.write(body.toString().toByteArray()) }
-            check(conn.responseCode in 200..299) { "$model HTTP ${conn.responseCode}" }
+            val code = conn.responseCode
+            check(code in 200..299) { "$model HTTP $code" }
 
             val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
             val parts = json.getJSONArray("candidates").getJSONObject(0)
