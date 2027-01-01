@@ -102,8 +102,8 @@ class Voice(private val context: Context) {
 
         if (useAi) {
             val edgeVoice = when (aiVoice) {
-                "Charon", "Orus", "ko-KR-InJoonNeural" -> "ko-KR-InJoonNeural"
-                "ko-KR-HyunsuMultilingualNeural" -> "ko-KR-HyunsuMultilingualNeural"
+                "Charon", "Orus", "Fenrir", "ko-KR-InJoonNeural" -> "ko-KR-InJoonNeural"
+                "Puck", "ko-KR-HyunsuMultilingualNeural" -> "ko-KR-HyunsuMultilingualNeural"
                 else -> "ko-KR-SunHiNeural"
             }
             EdgeTts.speak(
@@ -170,6 +170,7 @@ class Voice(private val context: Context) {
         recognizer?.destroy()
         recognizer = null
         EdgeTts.stop()
+        GeminiLive.stop()
         GeminiTts.stop()
         tts.stop()
     }
