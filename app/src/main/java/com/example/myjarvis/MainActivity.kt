@@ -129,6 +129,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun standby() {
+        if (!inForeground && voice.isMediaPlaying()) {
+            voice.unmute()
+            voice.later(2000L) { standby() }
+            return
+        }
         show(Mode.STANDBY, "'$wakeLabel'라고 불러 줘")
         voice.listen(silent = bgEnabled && !inForeground, heard = { text ->
             val wake = wakeWords()
