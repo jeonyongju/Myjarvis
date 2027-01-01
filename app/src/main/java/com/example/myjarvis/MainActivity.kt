@@ -125,7 +125,7 @@ class MainActivity : AppCompatActivity() {
         PackageManager.PERMISSION_GRANTED
 
     private fun askPermissions() {
-        val list = mutableListOf(Manifest.permission.RECORD_AUDIO)
+        val list = mutableListOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.READ_CONTACTS)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             list.add(Manifest.permission.POST_NOTIFICATIONS)
         }
