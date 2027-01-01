@@ -49,7 +49,6 @@ class Voice(private val context: Context) {
             val dir = if (shouldMute) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE
             audio.adjustStreamVolume(AudioManager.STREAM_SYSTEM, dir, 0)
             audio.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, dir, 0)
-            audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, 0)
             mutedByMe = shouldMute
         }
     }
@@ -168,6 +167,9 @@ class Voice(private val context: Context) {
         GeminiTts.stop()
         tts.stop()
     }
+
+    /** 유튜브/음악 등 외부 미디어가 재생 중인지 확인 (내 TTS 재생 제외) */
+    fun isMediaPlaying(): Boolean = runCatching { audio.isMusicActive }.getOrDefault(false)
 
     fun unmute() = setBeepMute(false)
 
