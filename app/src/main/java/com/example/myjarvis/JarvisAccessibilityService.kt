@@ -2,11 +2,15 @@ package com.example.myjarvis
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import java.io.ByteArrayOutputStream
 
 class JarvisAccessibilityService : AccessibilityService() {
 
@@ -146,4 +150,61 @@ class JarvisAccessibilityService : AccessibilityService() {
 
     fun goBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
     fun goHome(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
+
+    /**
+     * 현재 화면을 캡처해 최대 폭 960px JPEG 바이트로 반환 (Android 11 / API 30+).
+     * 비밀번호·카드·인증번호 등 민감 화면은 보안상 캡처를 거부하고 null 반환.
+     */
+    fun captureScreenJpeg(callback: (ByteArray?, String?) -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            callback(null, "Android 11 이상에서만 화면 캡처를 지원해.")
+            return
+        }
+        val (_, screenText) = readScreen()
+        val sensitiveWords = listOf("[비밀번호 칸]", "비밀번호", "카드번호", "인증번호", "주민번호", "cvc", "CVC")
+        if (sensitiveWords.any { screenText.contains(it, ignoreCase = true) }) {
+            callback(null, "보안상 비밀번호나 인증 정보가 보이는 화면은 캡처하지 않을게.")
+            return
+        }
+        runCatching {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        val hb = screenshot.hardwareBuffer
+                        val cs = screenshot.colorSpace
+                        val raw = runCatching { Bitmap.wrapHardwareBuffer(hb, cs) }.getOrNull()
+                        if (raw == null) {
+                            runCatching { hb.close() }
+                            callback(null, "화면 이미지를 변환하지 못했어.")
+                            return
+                        }
+                        val sw = runCatching { raw.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+                        runCatching { hb.close() }
+                        if (sw == null) {
+                            callback(null, "화면 복사에 실패했어.")
+                            return
+                        }
+                        val maxW = 960
+                        val scaled = if (sw.width > maxW) {
+                            val h = (sw.height.toFloat() * maxW / sw.width).toInt().coerceAtLeast(1)
+                            Bitmap.createScaledBitmap(sw, maxW, h, true)
+                        } else sw
+                        val out = ByteArrayOutputStream()
+                        scaled.compress(Bitmap.CompressFormat.JPEG, 78, out)
+                        if (scaled !== sw) scaled.recycle()
+                        sw.recycle()
+                        callback(out.toByteArray(), null)
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        callback(null, "화면 캡처 실패 (코드 $errorCode). 보안 화면이거나 캡처 권한을 확인해 줘.")
+                    }
+                }
+            )
+        }.onFailure { e ->
+            callback(null, "화면 캡처 오류: ${e.message}")
+        }
+    }
 }
