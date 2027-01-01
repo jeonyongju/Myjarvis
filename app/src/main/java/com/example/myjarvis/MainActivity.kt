@@ -263,10 +263,78 @@ class MainActivity : AppCompatActivity() {
                     else -> say("화면에서 ${target} 버튼을 못 찾았어.", true)
                 }
             }
+            Regex("화면설명|화면봐|이거뭐야|이거설명|이미지설명|그림설명|사진설명|보고설명|화면읽어|화면분석|무슨화면").containsMatchIn(compact) -> describeScreen(trimmed)
             Regex("화면보고|화면에서").containsMatchIn(compact) -> runScreenAgent(trimmed)
             else -> {
                 val job = skills.match(command, prefs.getString("city", "천안").orEmpty())
                 if (job == null) ask(command) else run(command, job)
+            }
+        }
+    }
+
+    private fun describeScreen(question: String) {
+        val acc = JarvisAccessibilityService.instance
+        if (acc == null) {
+            say("설정에서 MyJarvis 화면 제어 접근성을 먼저 켜 줘.", false)
+            return
+        }
+        val key = apiKey
+        if (key.isBlank()) {
+            say("설정에서 Gemini API 키를 먼저 넣어 줘.", false)
+            return
+        }
+        voice.stop()
+        show(Mode.THINKING, "화면 보는 중...")
+        subtitle.text = "나: $question"
+        val id = ++requestId
+        val tone = when (prefs.getInt("reply_style", 1)) {
+            0 -> "오래된 친한 친구처럼 편하고 생동감 있는 반말로"
+            1 -> "차분하고 다정하며 살짝 설레는 매력적인 중저음 보이스의 한국어 비서처럼 자연스러운 반말로"
+            2 -> "예의 바르면서도 딱딱하지 않은 따뜻한 존댓말 비서처럼"
+            else -> "아이언맨의 자비스처럼 침착하고 지적이면서 위트 있게"
+        }
+        val system = "너는 한국어 AI 음성 비서 ${assistantName}야. $tone 말해. " +
+            "사용자가 보낸 휴대폰 화면 스크린샷을 직접 눈으로 보고 핵심 내용·그림·사진·글자를 2~3문장으로 자연스럽게 설명해 줘. " +
+            "소리로 읽을 글이니까 별표, 샵, 이모지, 괄호, 인터넷 주소는 쓰지 마."
+        val liveVoice = prefs.getString("ai_voice_name", "Aoede").orEmpty().let { v ->
+            if (v in listOf("Kore", "Aoede", "Leda", "Charon", "Orus", "Puck", "Zephyr", "Fenrir")) v else "Aoede"
+        }
+
+        acc.captureScreenJpeg { jpeg, err ->
+            runOnUiThread {
+                if (id != requestId) return@runOnUiThread
+                if (jpeg == null) {
+                    say(err ?: "화면을 캡처하지 못했어.", false)
+                    return@runOnUiThread
+                }
+                var showedSpeaking = false
+                GeminiLive.askAndSpeak(
+                    context = this,
+                    apiKey = key,
+                    systemPrompt = system,
+                    voiceName = liveVoice,
+                    userText = "이 화면 이미지를 보고 답해 줘: $question",
+                    imageJpeg = jpeg,
+                    onTranscript = { snap ->
+                        if (id != requestId) return@askAndSpeak
+                        if (!showedSpeaking) {
+                            showedSpeaking = true
+                            show(Mode.SPEAKING, "설명 중...")
+                        }
+                        subtitle.text = snap
+                    },
+                    onDone = { finalReply ->
+                        if (id != requestId) return@askAndSpeak
+                        val clean = finalReply.ifBlank { "(화면 설명 완료)" }
+                        subtitle.text = clean
+                        if (prefs.getBoolean("auto_listen", true) && hasMic()) listen() else idle()
+                    },
+                    onFail = { reason ->
+                        if (id != requestId) return@askAndSpeak
+                        subtitle.text = "화면 설명 오류: $reason"
+                        say("화면 이미지를 읽는 중 연결이 안 됐어. 설정에서 최근 Live 상태를 확인해 줘.", false)
+                    }
+                )
             }
         }
     }
