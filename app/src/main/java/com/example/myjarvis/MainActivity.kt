@@ -44,7 +44,8 @@ class MainActivity : AppCompatActivity() {
     private val apiKey get() = prefs.getString("gemini_api_key", "").orEmpty()
     private val bgEnabled get() = prefs.getBoolean("bg_enabled", false)
     private val assistantName get() = prefs.getString("assistant_name", "자비스").orEmpty().trim().ifEmpty { "자비스" }
-    private val wakeLabel get() = prefs.getString("wake_words", "자비스").orEmpty().split(",").map { it.trim() }.firstOrNull { it.isNotBlank() } ?: "자비스"
+    private val wakeLabel get() = assistantName
+    private val rawWakeLabel get() = prefs.getString("wake_words", "자비스").orEmpty().split(",").map { it.trim() }.firstOrNull { it.isNotBlank() } ?: "자비스"
     private var convoUntilMs = 0L
     private val ghostPhrases = setOf("감사합니다", "시청해 주셔서 감사합니다", "시청해주셔서 감사합니다", "구독과 좋아요", "고맙습니다")
     private fun wakeWords(): List<String> = prefs.getString("wake_words", "자비스, 재비스, 저비스, 차비스, 자비야, jarvis").orEmpty().split(",").map { it.trim() }.filter { it.isNotBlank() }.ifEmpty { listOf("자비스") }
@@ -150,7 +151,7 @@ class MainActivity : AppCompatActivity() {
             voice.later(2000L) { standby() }
             return
         }
-        show(Mode.STANDBY, "'$wakeLabel'라고 불러 줘")
+        show(Mode.STANDBY, "'$assistantName'라고 불러 줘")
         voice.listen(silent = bgEnabled && !inForeground, heard = { text ->
             val matched = matchLeadingWake(text)
             if (matched == null) {
@@ -528,6 +529,7 @@ class MainActivity : AppCompatActivity() {
                     .putString("ai_voice_name", aiVoiceIds[aiSpinner.selectedItemPosition])
                     .apply()
                 voice.applyVoiceSettings()
+                hud.label = assistantName
                 idle()
             }
             .setNegativeButton("취소", null)
