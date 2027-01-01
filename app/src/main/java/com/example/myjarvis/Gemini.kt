@@ -50,7 +50,11 @@ object Gemini {
                 .map { out.getJSONObject(it) }
                 .filterNot { it.optBoolean("thought") }
                 .joinToString("") { it.optString("text") }
-                .replace("*", "").trim()
+                .replace("*", "")
+                .replace("#", "")
+                .replace(Regex("https?://\\S+"), "")
+                .replace(Regex("\\s+"), " ")
+                .trim()
             check(answer.isNotEmpty()) { "빈 응답" }
             return answer
         } finally {
