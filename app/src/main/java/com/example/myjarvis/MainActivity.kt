@@ -362,6 +362,63 @@ class MainActivity : AppCompatActivity() {
         val stampedText = "[현재 시각: ${nowStamp()}] $text"
         val messages = history + ("user" to stampedText)
 
+        val useLive = prefs.getBoolean("gemini_live_enabled", true)
+        val liveVoice = prefs.getString("ai_voice_name", "Aoede").orEmpty().let { v ->
+            if (v in listOf("Kore", "Aoede", "Leda", "Charon", "Orus", "Puck", "Zephyr", "Fenrir")) v else "Aoede"
+        }
+
+        if (useLive && key.isNotBlank()) {
+            val recent = history.takeLast(6).joinToString("\n") { (r, t) ->
+                (if (r == "user") "사용자: " else "$assistantName: ") + t
+            }
+            val livePrompt = if (recent.isNotBlank()) "$stampedText\n\n(이전 대화 참고:\n$recent)" else stampedText
+            var showedSpeaking = false
+            GeminiLive.askAndSpeak(
+                context = this,
+                apiKey = key,
+                systemPrompt = system,
+                voiceName = liveVoice,
+                userText = livePrompt,
+                onTranscript = { snap ->
+                    if (id != requestId) return@askAndSpeak
+                    if (!showedSpeaking) {
+                        showedSpeaking = true
+                        show(Mode.SPEAKING, "말하는 중...")
+                    }
+                    subtitle.text = snap
+                },
+                onDone = { finalReply ->
+                    if (id != requestId) return@askAndSpeak
+                    val clean = finalReply.ifBlank { "(음성 답변 완료)" }
+                    history.add("user" to text)
+                    history.add("model" to clean)
+                    if (history.size > 24) history.subList(0, 2).clear()
+                    subtitle.text = clean
+                    if (prefs.getBoolean("auto_listen", true) && hasMic()) listen() else idle()
+                },
+                onFail = {
+                    if (id != requestId) return@askAndSpeak
+                    // Live 실패 시 기존 Gemini 텍스트 + Edge TTS로 자동 전환
+                    Thread {
+                        val result = Gemini.ask(key, system, messages)
+                        runOnUiThread {
+                            if (id != requestId) return@runOnUiThread
+                            result.onSuccess { reply ->
+                                history.add("user" to text)
+                                history.add("model" to reply)
+                                if (history.size > 24) history.subList(0, 2).clear()
+                                say(reply, prefs.getBoolean("auto_listen", true))
+                            }.onFailure {
+                                subtitle.text = "연결 오류: ${it.message}"
+                                idle()
+                            }
+                        }
+                    }.start()
+                }
+            )
+            return
+        }
+
         Thread {
             val result = Gemini.ask(key, system, messages)
             runOnUiThread {
@@ -460,7 +517,8 @@ class MainActivity : AppCompatActivity() {
         root.addView(option("호출어로 깨우기", "wake_enabled", false) {
             if (mode == Mode.IDLE || mode == Mode.STANDBY) idle()
         })
-        root.addView(option("AI 자연스러운 목소리 (Gemini 음성)", "ai_voice_enabled", true))
+        root.addView(option("Gemini Live 실시간 음성 (무료 · 실패 시 자동 전환)", "gemini_live_enabled", true))
+        root.addView(option("AI 자연스러운 목소리 (Edge TTS)", "ai_voice_enabled", true))
         root.addView(option("백그라운드 대기 시 띵띵 소리 끄기", "mute_beep", true))
         root.addView(option("대답 후 이어 듣기", "auto_listen", true))
         root.addView(option("메시지 알림 읽기", "read_messages", false) { checked ->
@@ -582,16 +640,27 @@ class MainActivity : AppCompatActivity() {
         }, LinearLayout.LayoutParams(0, -2, 1f))
         box.addView(presetRow)
 
-        val aiVoiceIds = listOf("ko-KR-SunHiNeural", "ko-KR-InJoonNeural", "ko-KR-HyunsuMultilingualNeural")
+        val aiVoiceIds = listOf("Aoede", "Kore", "Leda", "Puck", "Zephyr", "Charon", "Orus", "Fenrir")
         val aiVoiceLabels = listOf(
+            "Aoede (따뜻하고 자연스러운 여성 · 추천)",
             "Kore (부드럽고 차분한 여성)",
-            "Aoede (따뜻하고 자연스러운 여성)",
             "Leda (맑고 매력적인 여성)",
+            "Puck (생동감 있고 밝은 음성)",
+            "Zephyr (자연스럽고 경쾌한 음성)",
             "Charon (낮고 묵직한 남성 · 자비스)",
-            "Orus (차분하고 지적인 남성)"
+            "Orus (차분하고 지적인 남성)",
+            "Fenrir (강인하고 또렷한 남성)"
         )
-        val savedAiVoice = prefs.getString("ai_voice_name", "Kore").orEmpty()
-        title("AI 목소리 (Gemini 3.8 TTS · 실패 시 폰 TTS 자동 전환)")
+        val savedAiVoice = prefs.getString("ai_voice_name", "Aoede").orEmpty()
+        title("AI 목소리 (Gemini Live 1 · Edge TTS 겸용)")
+        val lastLive = prefs.getString("last_live_err", "").orEmpty()
+        if (lastLive.isNotBlank()) {
+            box.addView(TextView(this).apply {
+                text = "최근 Live 상태: $lastLive"
+                textSize = 12f
+                setTextColor(if (lastLive.startsWith("정상")) Color.parseColor("#86EFAC") else Color.parseColor("#FCA5A5"))
+            })
+        }
         val aiSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, aiVoiceLabels)
             val idx = aiVoiceIds.indexOf(savedAiVoice)
