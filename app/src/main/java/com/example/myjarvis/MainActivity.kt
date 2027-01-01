@@ -85,6 +85,31 @@ class MainActivity : AppCompatActivity() {
             }
         }
         if (!hasMic()) askPermissions()
+        if (prefs.getBoolean("floating_enabled", false) && Settings.canDrawOverlays(this)) {
+            startService(Intent(this, FloatingButtonService::class.java))
+        }
+        handleShortcutIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShortcutIntent(intent)
+    }
+
+    private fun handleShortcutIntent(intent: Intent?) {
+        if (intent == null) return
+        when {
+            intent.getBooleanExtra(FloatingButtonService.EXTRA_DESCRIBE_NOW, false) -> {
+                intent.removeExtra(FloatingButtonService.EXTRA_DESCRIBE_NOW)
+                moveTaskToBack(true)
+                voice.later(450) { describeScreen("현재 화면에 뭐가 있는지 설명해 줘") }
+            }
+            intent.getBooleanExtra(FloatingButtonService.EXTRA_AUTO_LISTEN, false) -> {
+                intent.removeExtra(FloatingButtonService.EXTRA_AUTO_LISTEN)
+                if (hasMic()) voice.later(250) { listen() }
+            }
+        }
     }
 
     override fun onStart() {
@@ -263,6 +288,15 @@ class MainActivity : AppCompatActivity() {
                     else -> say("화면에서 ${target} 버튼을 못 찾았어.", true)
                 }
             }
+            Regex("기억보여|기억알려|기억목록|뭐기억").containsMatchIn(compact) -> say(MemoryStore.summaryText(this), false)
+            Regex("기억삭제|기억지워|잊어줘").containsMatchIn(compact) -> {
+                val target = trimmed.replace(Regex("기억\\s*(삭제|지워|지워줘|삭제해|삭제해줘)|잊어줘|잊어"), "").trim()
+                say(MemoryStore.removeMatching(this, target), false)
+            }
+            Regex("기억해|저장해둬|잊지마").containsMatchIn(compact) -> {
+                val note = trimmed.replace(Regex("기억해\\s*(줘|둬)?|저장해\\s*둬|잊지\\s*마"), "").trim()
+                say(MemoryStore.add(this, note), false)
+            }
             Regex("화면설명|화면봐|이거뭐야|이거설명|이미지설명|그림설명|사진설명|보고설명|화면읽어|화면분석|무슨화면").containsMatchIn(compact) -> describeScreen(trimmed)
             Regex("화면보고|화면에서").containsMatchIn(compact) -> runScreenAgent(trimmed)
             else -> {
@@ -426,7 +460,8 @@ class MainActivity : AppCompatActivity() {
         val system = "너는 한국어 AI 음성 비서 ${assistantName}야. $tone 말해. " +
             "실제 사람과 대화하듯 1~2문장, 많아도 3문장으로 짧게 답해. " +
             "소리로 읽을 글이니까 별표, 샵, 번호 목록, 이모지, 괄호, 인터넷 주소는 절대 쓰지 마. " +
-            "뉴스나 주가처럼 실시간 확인이 필요한 걸 모르겠으면 지어내지 말고 모른다고 솔직하게 말해."
+            "뉴스나 주가처럼 실시간 확인이 필요한 걸 모르겠으면 지어내지 말고 모른다고 솔직하게 말해." +
+            MemoryStore.promptBlock(this)
         val stampedText = "[현재 시각: ${nowStamp()}] $text"
         val messages = history + ("user" to stampedText)
 
@@ -584,6 +619,18 @@ class MainActivity : AppCompatActivity() {
 
         root.addView(option("호출어로 깨우기", "wake_enabled", false) {
             if (mode == Mode.IDLE || mode == Mode.STANDBY) idle()
+        })
+        root.addView(option("플로팅 버튼 띄우기 (탭=듣기 · 길게=화면설명)", "floating_enabled", false) { on ->
+            if (on) {
+                if (!Settings.canDrawOverlays(this)) {
+                    Toast.makeText(this, "'다른 앱 위에 표시' 권한을 켜 줘.", Toast.LENGTH_LONG).show()
+                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                } else {
+                    startService(Intent(this, FloatingButtonService::class.java))
+                }
+            } else {
+                stopService(Intent(this, FloatingButtonService::class.java))
+            }
         })
         root.addView(option("Gemini Live 실시간 음성 (무료 · 실패 시 자동 전환)", "gemini_live_enabled", true))
         root.addView(option("AI 자연스러운 목소리 (Edge TTS)", "ai_voice_enabled", true))
