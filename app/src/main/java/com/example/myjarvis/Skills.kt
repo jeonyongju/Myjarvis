@@ -259,7 +259,7 @@ class Skills(private val context: Context) {
 
     private fun dial(text: String): Action {
         // 1) 숫자 전화번호가 직접 들어 있는 경우
-        val digitsOnly = Regex("[0-9\- ]{7,}").find(text)?.value?.replace(Regex("[^0-9]"), "")
+        val digitsOnly = Regex("[0-9\\- ]{7,}").find(text)?.value?.replace(Regex("[^0-9]"), "")
         if (digitsOnly != null && digitsOnly.length in 7..12) {
             val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$digitsOnly"))
             return Action("${digitsOnly}로 통화 화면 열게.", intent)
@@ -272,8 +272,8 @@ class Skills(private val context: Context) {
         }
 
         val name = text
-            .replace(Regex("(한테|에게|께|로|으로)?\s*(전화|통화)\s*(좀)?\s*(걸어\s*줘|걸어|연결해\s*줘|연결해|해\s*줘|해|줘)?"), "")
-            .replace(Regex("(좀)?\s*(걸어\s*줘|걸어)$"), "")
+            .replace(Regex("(한테|에게|께|로|으로)?\\s*(전화|통화)\\s*(좀)?\\s*(걸어\\s*줘|걸어|연결해\\s*줘|연결해|해\\s*줘|해|줘)?"), "")
+            .replace(Regex("(좀)?\\s*(걸어\\s*줘|걸어)$"), "")
             .trim()
         if (name.isEmpty()) return Action("누구한테 전화할지 말해 줘.")
 
