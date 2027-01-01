@@ -497,6 +497,16 @@ class MainActivity : AppCompatActivity() {
         box.addView(cityInput)
 
         title("호출어 (쉼표로 여러 개 입력 가능)")
+        val ttsErr = prefs.getString("last_tts_err", "").orEmpty()
+        if (ttsErr.isNotBlank()) {
+            box.addView(TextView(this).apply {
+                text = "최근 AI 음성 상태: $ttsErr"
+                textSize = 12f
+                setTextColor(if (ttsErr.startsWith("정상")) Color.parseColor("#2DD4BF") else Color.parseColor("#F87171"))
+                setPadding(0, 0, 0, 14)
+            })
+        }
+
         box.addView(Button(this).apply {
             val on = JarvisAccessibilityService.isEnabled
             text = if (on) "화면 제어 (스카이다이브): 켜짐 ✅" else "화면 제어 (스카이다이브) 켜기 → 접근성 설정"
