@@ -362,22 +362,57 @@ class Skills(private val context: Context) {
     // ---------- 앱 실행 ----------
 
     private fun openApp(compact: String): Action {
-        var name = compact
+        val rawName = compact
             .replace(Regex("(좀)?(켜줘|켜|열어줘|열어|실행해줘|실행해|실행)$"), "")
             .removeSuffix("좀").removeSuffix("앱").removeSuffix("을").removeSuffix("를")
             .lowercase()
-        name = mapOf("카톡" to "카카오톡", "유튜브" to "youtube", "인스타" to "instagram")[name] ?: name
-        if (name.isEmpty()) return Action("어떤 앱을 열지 말해 줘.")
+        if (rawName.isEmpty()) return Action("어떤 앱을 열지 말해 줘.")
 
         val pm = context.packageManager
+        val pkgAliases = mapOf(
+            "네이버" to "com.nhn.android.search",
+            "네이바" to "com.nhn.android.search",
+            "naver" to "com.nhn.android.search",
+            "네이버페이" to "com.naverfin.payapp",
+            "네이버지도" to "com.nhn.android.nmap",
+            "네이버웹툰" to "com.nhn.android.webtoon",
+            "네이버메일" to "com.nhn.android.mail",
+            "카톡" to "com.kakao.talk",
+            "카카오톡" to "com.kakao.talk",
+            "카카오페이" to "com.kakaopay.app",
+            "카카오맵" to "net.daum.android.map",
+            "카카오택시" to "com.kakao.taxi",
+            "유튜브" to "com.google.android.youtube",
+            "유튜부" to "com.google.android.youtube",
+            "유투브" to "com.google.android.youtube",
+            "유투부" to "com.google.android.youtube",
+            "인스타" to "com.instagram.android",
+            "인스타그램" to "com.instagram.android"
+        )
+        pkgAliases[rawName]?.let { pkg ->
+            pm.getLaunchIntentForPackage(pkg)?.let { launch ->
+                val label = runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(rawName)
+                return Action("${label} 열게.", launch)
+            }
+        }
+
+        val name = mapOf(
+            "네이버" to "naver",
+            "네이바" to "naver",
+            "카톡" to "카카오톡",
+            "유튜브" to "youtube",
+            "인스타" to "instagram"
+        )[rawName] ?: rawName
+
         val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val apps = pm.queryIntentActivities(main, 0).map {
             it.loadLabel(pm).toString() to it.activityInfo.packageName
         }
         fun clean(label: String) = label.replace(" ", "").lowercase()
-        val found = apps.firstOrNull { clean(it.first) == name }
-            ?: apps.firstOrNull { name.length >= 2 && clean(it.first).contains(name) }
-            ?: return Action("$name 앱을 못 찾았어.")
+        val found = apps.firstOrNull { clean(it.first) == name || clean(it.first) == rawName }
+            ?: apps.filter { name.length >= 2 && clean(it.first).contains(name) }
+                .minByOrNull { clean(it.first).length }
+            ?: return Action("$rawName 앱을 못 찾았어.")
 
         return Action("${found.first} 열게.", pm.getLaunchIntentForPackage(found.second))
     }
