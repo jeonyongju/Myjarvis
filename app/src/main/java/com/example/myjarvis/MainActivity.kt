@@ -1,0 +1,482 @@
+package com.example.myjarvis
+
+import android.Manifest
+import android.app.AlertDialog
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.speech.SpeechRecognizer
+import android.text.InputType
+import android.view.Gravity
+import android.view.WindowManager
+import android.widget.*
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import kotlin.math.roundToInt
+
+class MainActivity : AppCompatActivity() {
+
+    private enum class Mode(val color: String, val speed: Float) {
+        IDLE("#3B82F6", 0.5f), STANDBY("#0EA5E9", 0.9f), LISTENING("#10B981", 2.5f),
+        THINKING("#A855F7", 4.5f), SPEAKING("#22D3EE", 3f)
+    }
+
+    private val prefs by lazy { getSharedPreferences("myjarvis_prefs", MODE_PRIVATE) }
+    private val history = mutableListOf<Pair<String, String>>()
+    private var mode = Mode.IDLE
+    private var requestId = 0
+    private var inForeground = false
+    private lateinit var voice: Voice
+    private val skills by lazy { Skills(applicationContext) }
+    private lateinit var hud: HudView
+    private lateinit var status: TextView
+    private lateinit var subtitle: TextView
+    private lateinit var bgCheck: CheckBox
+
+    private val apiKey get() = prefs.getString("gemini_api_key", "").orEmpty()
+    private val bgEnabled get() = prefs.getBoolean("bg_enabled", false)
+    private val wakeLabel get() = prefs.getString("wake_words", "자비스").orEmpty().split(",").map { it.trim() }.firstOrNull { it.isNotBlank() } ?: "자비스"
+    private fun wakeWords(): List<String> = prefs.getString("wake_words", "자비스, 저비스, 자비야, jarvis").orEmpty().split(",").map { it.trim() }.filter { it.isNotBlank() }.ifEmpty { listOf("자비스") }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        voice = Voice(this)
+        buildUi()
+        JarvisService.onStopRequested = {
+            runOnUiThread {
+                bgCheck.isChecked = false
+                voice.stop()
+                show(Mode.IDLE, "백그라운드 대기 꺼짐")
+            }
+        }
+        if (!hasMic()) askPermissions()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        inForeground = true
+        voice.unmute()
+        MessageListenerService.onMessage = { message ->
+            if (prefs.getBoolean("read_messages", false) &&
+                (mode == Mode.IDLE || mode == Mode.STANDBY)) say(message, false)
+        }
+        if (bgEnabled && hasMic()) startBgService()
+        if (mode == Mode.IDLE) idle()
+    }
+
+    override fun onStop() {
+        inForeground = false
+        if (!bgEnabled) {
+            MessageListenerService.onMessage = null
+            requestId++
+            voice.stop()
+        }
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        JarvisService.onStopRequested = null
+        MessageListenerService.onMessage = null
+        voice.release()
+        stopService(Intent(this, JarvisService::class.java))
+        super.onDestroy()
+    }
+
+    override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(code, perms, results)
+        if (hasMic()) idle()
+    }
+
+    private fun hasMic() = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+        PackageManager.PERMISSION_GRANTED
+
+    private fun askPermissions() {
+        val list = mutableListOf(Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            list.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        ActivityCompat.requestPermissions(this, list.toTypedArray(), 1)
+    }
+
+    private fun startBgService() {
+        val intent = Intent(this, JarvisService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent)
+        } else {
+            startService(intent)
+        }
+    }
+
+    private fun show(next: Mode, label: String) {
+        mode = next
+        hud.color = Color.parseColor(next.color)
+        hud.speed = next.speed
+        status.text = label
+        status.setTextColor(hud.color)
+    }
+
+    private fun idle() {
+        voice.stop()
+        if (apiKey.isBlank()) show(Mode.IDLE, "'설정'에 API 키를 넣어 줘")
+        else if (prefs.getBoolean("wake_enabled", false) && hasMic()) standby()
+        else show(Mode.IDLE, "원을 눌러 말해 줘")
+    }
+
+    private fun standby() {
+        show(Mode.STANDBY, "'$wakeLabel'라고 불러 줘")
+        voice.listen(silent = bgEnabled && !inForeground, heard = { text ->
+            val wake = wakeWords()
+                .firstOrNull { text.contains(it, ignoreCase = true) }
+            if (wake == null) {
+                voice.later(400) { standby() }
+            } else {
+                val command = text.substring(text.indexOf(wake, ignoreCase = true) + wake.length)
+                    .trim(' ', ',', '.', '!')
+                if (command.isEmpty()) say("응, 말해 줘.", true) else handle(command)
+            }
+        }, failed = { error ->
+            if (error == -1 || error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                show(Mode.IDLE, "음성 인식을 쓸 수 없어")
+            } else {
+                voice.later(1000) { standby() }
+            }
+        })
+    }
+
+    private fun listen() {
+        show(Mode.LISTENING, "듣는 중...")
+        voice.listen(heard = { handle(it) }, failed = { idle() })
+    }
+
+    private fun handle(command: String) {
+        val compact = command.replace(" ", "").trimEnd('.', '!')
+        when {
+            compact.isEmpty() -> idle()
+            compact in setOf("종료", "종료해", "대기", "대기해") -> say("알겠어, 쉬고 있을게.", false)
+            else -> {
+                val job = skills.match(command, prefs.getString("city", "천안").orEmpty())
+                if (job == null) ask(command) else run(command, job)
+            }
+        }
+    }
+
+    private fun run(text: String, job: () -> Action) {
+        voice.stop()
+        show(Mode.THINKING, "처리 중...")
+        subtitle.text = "나: $text"
+        val id = ++requestId
+        Thread {
+            val action = runCatching(job).getOrElse { Action("그건 실행하지 못했어.") }
+            runOnUiThread {
+                if (id != requestId) return@runOnUiThread
+                val intent = action.launch
+                if (intent == null) {
+                    say(action.reply, prefs.getBoolean("auto_listen", true))
+                } else {
+                    show(Mode.SPEAKING, "말하는 중...")
+                    subtitle.text = action.reply
+                    voice.speak(action.reply) {
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        runCatching { startActivity(intent) }
+                            .onSuccess { idle() }
+                            .onFailure { say("실행하지 못했어.", false) }
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private fun ask(text: String) {
+        voice.stop()
+        show(Mode.THINKING, "생각 중...")
+        subtitle.text = "나: $text"
+        val id = ++requestId
+        val key = apiKey
+        val tone = when (prefs.getInt("reply_style", 1)) {
+            0 -> "오래된 친한 친구처럼 편하고 생동감 있는 반말로"
+            1 -> "차분하고 다정하며 살짝 설레는 매력적인 중저음 보이스의 한국어 비서처럼 자연스러운 반말로"
+            2 -> "예의 바르면서도 딱딱하지 않은 따뜻한 존댓말 비서처럼"
+            else -> "아이언맨의 자비스처럼 침착하고 지적이면서 위트 있게"
+        }
+        val system = "너는 한국어 AI 음성 비서 자비스야. $tone 말해. " +
+            "절대 교과서나 안내문처럼 딱딱하게 말하지 말고, 실제 사람과 대화하듯 호흡이 자연스럽게 1~3문장으로 짧게 이어 가. " +
+            "상대의 말에 먼저 가볍게 반응하고, 필요하면 자연스럽게 되물어도 좋아. 별표(*), 마크다운, 번호 목록은 절대 쓰지 마."
+        val messages = history + ("user" to text)
+
+        Thread {
+            val result = Gemini.ask(key, system, messages)
+            runOnUiThread {
+                if (id != requestId) return@runOnUiThread
+                result.onSuccess { reply ->
+                    history.add("user" to text)
+                    history.add("model" to reply)
+                    if (history.size > 24) history.subList(0, 2).clear()
+                    say(reply, prefs.getBoolean("auto_listen", true))
+                }.onFailure {
+                    subtitle.text = "연결 오류: ${it.message}"
+                    idle()
+                }
+            }
+        }.start()
+    }
+
+    private fun say(text: String, follow: Boolean) {
+        show(Mode.SPEAKING, "말하는 중...")
+        subtitle.text = text
+        voice.speak(text) { if (follow && hasMic()) listen() else idle() }
+    }
+
+    private fun buildUi() {
+        fun label(size: Float) = TextView(this).apply {
+            textSize = size
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+        }
+        fun button(title: String, action: () -> Unit) = Button(this).apply {
+            text = title
+            setOnClickListener { action() }
+        }
+        fun option(title: String, key: String, default: Boolean, onToggle: ((Boolean) -> Unit)? = null) =
+            CheckBox(this).apply {
+                text = title
+                setTextColor(Color.WHITE)
+                isChecked = prefs.getBoolean(key, default)
+                setOnCheckedChangeListener { _, checked ->
+                    prefs.edit().putBoolean(key, checked).apply()
+                    onToggle?.invoke(checked)
+                }
+            }
+
+        hud = HudView(this).apply {
+            setOnClickListener {
+                when {
+                    apiKey.isBlank() -> settings()
+                    !hasMic() -> askPermissions()
+                    mode == Mode.LISTENING -> idle()
+                    mode != Mode.THINKING -> listen()
+                }
+            }
+        }
+        status = label(19f)
+        subtitle = label(17f)
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#050A18"))
+            setPadding(48, 72, 48, 48)
+        }
+        val top = LinearLayout(this)
+        top.addView(button("설정 · 목소리") { settings() }, LinearLayout.LayoutParams(0, -2, 1f))
+        top.addView(button("새 대화") {
+            requestId++
+            history.clear()
+            subtitle.text = ""
+            idle()
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        root.addView(top)
+        root.addView(hud, LinearLayout.LayoutParams(-1, 0, 1.2f))
+        root.addView(status)
+        root.addView(ScrollView(this).apply { addView(subtitle) }, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        bgCheck = option("백그라운드 대기 (다른 앱 써도 유지)", "bg_enabled", false) { checked ->
+            if (checked) {
+                if (!hasMic()) {
+                    bgCheck.isChecked = false
+                    askPermissions()
+                } else {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+                        Toast.makeText(this, "백그라운드 앱 실행을 위해 '다른 앱 위에 표시'를 켜 줘!", Toast.LENGTH_LONG).show()
+                        startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            android.net.Uri.parse("package:$packageName")))
+                    }
+                    startBgService()
+                    Toast.makeText(this, "백그라운드 대기 켜짐! 상단 알림에서 끌 수 있어.", Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                stopService(Intent(this, JarvisService::class.java))
+            }
+        }
+        root.addView(bgCheck)
+
+        root.addView(option("호출어로 깨우기", "wake_enabled", false) {
+            if (mode == Mode.IDLE || mode == Mode.STANDBY) idle()
+        })
+        root.addView(option("AI 자연스러운 목소리 (Gemini 음성)", "ai_voice_enabled", true))
+        root.addView(option("백그라운드 대기 시 띵띵 소리 끄기", "mute_beep", true))
+        root.addView(option("대답 후 이어 듣기", "auto_listen", true))
+        root.addView(option("메시지 알림 읽기", "read_messages", false) { checked ->
+            if (checked && packageName !in NotificationManagerCompat.getEnabledListenerPackages(this)) {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            }
+        })
+        setContentView(root)
+    }
+
+    private fun settings() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 12)
+        }
+        fun title(text: String) = TextView(this).apply {
+            this.text = text
+            setPadding(0, 20, 0, 4)
+        }.also { box.addView(it) }
+
+        val input = EditText(this).apply {
+            hint = "Gemini API 키"
+            setSingleLine()
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setText(apiKey)
+        }
+        box.addView(input)
+
+        val cityInput = EditText(this).apply {
+            hint = "날씨 기본 지역 (예: 천안)"
+            setSingleLine()
+            setText(prefs.getString("city", "천안"))
+        }
+        box.addView(cityInput)
+
+        title("호출어 (쉼표로 여러 개 입력 가능)")
+        val wakeInput = EditText(this).apply {
+            hint = "예: 자비스, 자기, 비서야"
+            setSingleLine()
+            setText(prefs.getString("wake_words", "자비스, 저비스, 자비야, jarvis"))
+        }
+        box.addView(wakeInput)
+
+        title("말투 성격")
+        val styles = RadioGroup(this)
+        listOf("편한 반말 친구", "다정하고 매력적인 말투", "따뜻한 존댓말 비서", "시크한 아이언맨 자비스")
+            .forEachIndexed { i, name ->
+                styles.addView(RadioButton(this).apply { text = name; id = 10 + i })
+            }
+        styles.check(10 + prefs.getInt("reply_style", 1))
+        box.addView(styles)
+
+        val curRate = prefs.getFloat("tts_rate", 0.96f)
+        val curPitch = prefs.getFloat("tts_pitch", 0.90f)
+        val rateLabel = title("목소리 속도: %.2fx".format(curRate))
+        val rateBar = SeekBar(this).apply {
+            max = 60 // 0.75 ~ 1.35
+            progress = ((curRate - 0.75f) * 100).roundToInt().coerceIn(0, 60)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    rateLabel.text = "목소리 속도: %.2fx".format(0.75f + p / 100f)
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        box.addView(rateBar)
+
+        val pitchLabel = title("목소리 톤(낮을수록 허스키/섹시): %.2f".format(curPitch))
+        val pitchBar = SeekBar(this).apply {
+            max = 60 // 0.70 ~ 1.30
+            progress = ((curPitch - 0.70f) * 100).roundToInt().coerceIn(0, 60)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    pitchLabel.text = "목소리 톤(낮을수록 허스키/섹시): %.2f".format(0.70f + p / 100f)
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        box.addView(pitchBar)
+
+        val presetRow = LinearLayout(this)
+        presetRow.addView(Button(this).apply {
+            text = "낮고 섹시"
+            setOnClickListener {
+                rateBar.progress = 17 // 0.92x
+                pitchBar.progress = 14 // 0.84
+            }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        presetRow.addView(Button(this).apply {
+            text = "자연스러움"
+            setOnClickListener {
+                rateBar.progress = 25 // 1.00x
+                pitchBar.progress = 28 // 0.98
+            }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        presetRow.addView(Button(this).apply {
+            text = "밝고 경쾌"
+            setOnClickListener {
+                rateBar.progress = 35 // 1.10x
+                pitchBar.progress = 42 // 1.12
+            }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        box.addView(presetRow)
+
+        val aiVoiceIds = listOf("Kore", "Aoede", "Leda", "Charon", "Orus")
+        val aiVoiceLabels = listOf(
+            "Kore (부드럽고 차분한 여성)",
+            "Aoede (따뜻하고 자연스러운 여성)",
+            "Leda (맑고 매력적인 여성)",
+            "Charon (낮고 묵직한 남성 · 자비스)",
+            "Orus (차분하고 지적인 남성)"
+        )
+        val savedAiVoice = prefs.getString("ai_voice_name", "Kore").orEmpty()
+        title("AI 목소리 (Gemini 3.8 TTS · 실패 시 폰 TTS 자동 전환)")
+        val aiSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, aiVoiceLabels)
+            val idx = aiVoiceIds.indexOf(savedAiVoice)
+            if (idx >= 0) setSelection(idx)
+        }
+        box.addView(aiSpinner)
+
+        val voices = voice.koreanVoices()
+        val voiceLabels = listOf("자동 (최고음질 추천)") + voices.map { (if (it.quality >= 400) "★고음질 " else "") + it.name }
+        val voiceNames = listOf("") + voices.map { it.name }
+        val savedVoice = prefs.getString("tts_voice_name", "").orEmpty()
+        title("설치된 한국어 음성 선택 (${voices.size}개)")
+        val spinner = Spinner(this).apply {
+            adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, voiceLabels)
+            val idx = voiceNames.indexOf(savedVoice)
+            if (idx >= 0) setSelection(idx)
+        }
+        box.addView(spinner)
+
+        box.addView(Button(this).apply {
+            text = "이 목소리로 미리 듣기"
+            setOnClickListener {
+                val chosenName = if (spinner.selectedItemPosition <= 0) "" else voiceNames[spinner.selectedItemPosition]
+                prefs.edit()
+                    .putFloat("tts_rate", 0.75f + rateBar.progress / 100f)
+                    .putFloat("tts_pitch", 0.70f + pitchBar.progress / 100f)
+                    .putString("tts_voice_name", chosenName)
+                    .putString("ai_voice_name", aiVoiceIds[aiSpinner.selectedItemPosition])
+                    .apply()
+                prefs.edit().putString("ai_voice_name", aiVoiceIds[aiSpinner.selectedItemPosition]).apply()
+                voice.preview("안녕, 오늘 기분은 어때? 필요한 거 있으면 언제든 편하게 불러 줘.")
+            }
+        })
+
+        AlertDialog.Builder(this)
+            .setTitle("자비스 설정 · 목소리")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("저장") { _, _ ->
+                val chosenName = if (spinner.selectedItemPosition <= 0) "" else voiceNames[spinner.selectedItemPosition]
+                prefs.edit()
+                    .putString("gemini_api_key", input.text.toString().trim())
+                    .putString("city", cityInput.text.toString().trim().ifEmpty { "천안" })
+                    .putString("wake_words", wakeInput.text.toString().trim().ifEmpty { "자비스" })
+                    .putInt("reply_style", (styles.checkedRadioButtonId - 10).coerceIn(0, 3))
+                    .putFloat("tts_rate", 0.75f + rateBar.progress / 100f)
+                    .putFloat("tts_pitch", 0.70f + pitchBar.progress / 100f)
+                    .putString("tts_voice_name", chosenName)
+                    .putString("ai_voice_name", aiVoiceIds[aiSpinner.selectedItemPosition])
+                    .apply()
+                voice.applyVoiceSettings()
+                idle()
+            }
+            .setNegativeButton("취소", null)
+            .show()
+    }
+}
